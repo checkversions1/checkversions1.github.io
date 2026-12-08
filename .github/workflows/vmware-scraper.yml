@@ -2,13 +2,16 @@ name: VMware Versions Scraper
 
 on:
   schedule:
-    # Run every hour
-    - cron: '0 * * * *'
+    # Every 6 hours
+    - cron: '17 */6 * * *'
   workflow_dispatch:
     # Allow manual trigger
 
 permissions:
   contents: write
+
+concurrency:
+  group: vmware-scraper
 
 jobs:
   scrape-vmware-versions:

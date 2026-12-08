@@ -6,6 +6,19 @@ This document describes the AI agents available for this VMware version scraper 
 
 This repository contains a Python-based scraper that automatically fetches the latest VMware product versions from Broadcom's knowledge base and generates both JSON data and HTML dashboard displays.
 
+## Data sources (December 2026)
+
+The Broadcom KB articles now require a login with MFA, so the scraper no longer uses them. This
+section takes precedence over KB references elsewhere in this file.
+
+- **ESX and vCenter**: the endoflife.date API names the latest release of each line; the scraper
+  confirms it in Broadcom's public release notes (techdocs.broadcom.com) and reads the build there.
+- **VMware Tools**: Broadcom's public download folder and version-mapping file. The release date is
+  the file's upload date.
+- Release notes are only read when the release changes, with 10 seconds between requests.
+- A product that cannot be checked keeps its previous version, with `"Stale": true`.
+- `AvailableAs` is always empty, and the debug HTML files are no longer written.
+
 ## Available Agents
 
 ### 1. VMware Version Scraper Agent

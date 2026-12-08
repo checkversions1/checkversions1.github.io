@@ -1,19 +1,27 @@
 #!/usr/bin/env python3
 """
-VMware Tools and ESXi Version Scraper
-This script scrapes the latest VMware Tools and ESXi versions from the Broadcom knowledge base
-and updates a JSON file with version information.
+VMware version scraper
+
+Collects the latest ESX, vCenter Server and VMware Tools versions from public
+sources and writes them to a JSON file and an HTML dashboard. endoflife.date says
+which release is the latest; Broadcom's release notes confirm it and give the build.
 """
 
 import requests
 import json
 import html as html_lib
+import os
 import re
+import time
 from datetime import datetime
 from pathlib import Path
 import sys
 from typing import Dict, Optional, List
 import logging
+from urllib.parse import urlparse
+
+TECHDOCS_HOST = "techdocs.broadcom.com"
+TECHDOCS_DELAY = 10  # seconds between requests
 
 # Configure logging
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
@@ -25,384 +33,203 @@ class VMwareVersionScraper:
         self.output_path = output_path
         self.web_page_path = web_page_path
         
-        # URLs for different VMware products
-        self.tools_url = "https://knowledge.broadcom.com/external/article/304809/build-numbers-and-versions-of-vmware-too.html"
-        self.esxi_url = "https://knowledge.broadcom.com/external/article?legacyId=2143832"
-        self.vcenter_url = "https://knowledge.broadcom.com/external/article?articleNumber=326316"
-        
+        # Public sources; none of these need a login
+        self.tools_url = "https://packages-prod.broadcom.com/tools/releases/latest/windows/"
+        self.tools_versions_url = "https://packages-prod.broadcom.com/tools/versions"
+        self.esxi_url = "https://endoflife.date/api/v1/products/esxi/"
+        self.vcenter_url = "https://endoflife.date/api/v1/products/vcenter/"
+        self._next_techdocs_request = 0.0
 
-    
     def get_timestamp(self) -> str:
         """Get current timestamp in ISO format."""
         return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     
+    def _get(self, url: str) -> str:
+        """Fetch a public page. Raises requests.RequestException on failure."""
+        # Broadcom's robots.txt asks for 10 seconds between requests to techdocs.
+        if urlparse(url).hostname == TECHDOCS_HOST:
+            wait = self._next_techdocs_request - time.monotonic()
+            if wait > 0:
+                time.sleep(wait)
+            self._next_techdocs_request = time.monotonic() + TECHDOCS_DELAY
+        response = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=30)
+        response.raise_for_status()
+        response.encoding = "utf-8"
+        return response.text
+
+    @staticmethod
+    def _page_text(page: str) -> str:
+        """Reduce an HTML page to plain text with single spaces."""
+        text = re.sub(r'<(script|style)\b.*?</\1>|<[^>]+>', ' ', page, flags=re.DOTALL | re.IGNORECASE)
+        return re.sub(r'\s+', ' ', html_lib.unescape(text))
+
+    @staticmethod
+    def _warn(message: str) -> None:
+        """Log a warning that also shows up as an annotation on the GitHub Actions run."""
+        logger.warning(message)
+        if os.environ.get("GITHUB_ACTIONS") == "true":
+            print(f"::warning::{message}", flush=True)
+
+    @staticmethod
+    def _is_valid(info) -> bool:
+        return (isinstance(info, dict)
+                and bool(re.search(r'\d+\.\d+', info.get("Version", "")))
+                and bool(re.fullmatch(r'\d{7,9}', info.get("BuildNumber", ""))))
+
+    def _load_previous(self) -> Dict:
+        try:
+            with open(self.output_path, encoding='utf-8') as f:
+                data = json.load(f)
+            return data if isinstance(data, dict) else {}
+        except (OSError, ValueError):
+            return {}
+
+    def _keep_previous(self, previous: Dict, name: str) -> Dict:
+        """Fall back to the previous version of a product that could not be checked, marked as stale."""
+        if self._is_valid(previous):
+            self._warn(f"{name} could not be checked; keeping {previous['Version']}")
+            return {**previous, "Stale": True}
+        self._warn(f"{name} could not be checked and there is no previous version")
+        return {}
+
+    @staticmethod
+    def _mark_stale(product: Dict) -> Dict:
+        return {k: {**v, "Stale": True} if isinstance(v, dict) and v else v for k, v in product.items()}
+
     def scrape_tools_version_info(self) -> Optional[Dict]:
         """
-        Scrape the latest VMware Tools version from the Broadcom knowledge base.
-        
-        Returns:
-            Dict containing version information or None if failed
+        Read the latest VMware Tools version from Broadcom's public download server.
+
+        The Windows download folder gives the version, build and date (when the
+        file was uploaded). The version-mapping file gives the internal version.
         """
         try:
-            logger.info(f"Fetching VMware Tools version information from: {self.tools_url}")
-            
-            # Make HTTP request
-            headers = {
-                'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36'
-            }
-            response = requests.get(self.tools_url, headers=headers, timeout=30)
-            response.raise_for_status()
-            
-            logger.info("Successfully retrieved VMware Tools webpage content")
-            
-            # Save debug content
-            with open("debug-tools-content.html", "w", encoding="utf-8") as f:
-                f.write(response.text)
-            logger.info("Saved VMware Tools debug content to debug-tools-content.html")
-            
-            # Parse the HTML content
-            content = response.text
-            
-            # Extract version information using multiple patterns
-            version_info = self._extract_tools_version_data(content)
-            
-            if version_info:
-                version_info.update({
-                    "LastUpdated": self.get_timestamp(),
-                    "SourceUrl": self.tools_url
-                })
-                return version_info
-            else:
-                logger.warning("Could not parse VMware Tools version information from the webpage")
+            logger.info("Checking VMware Tools")
+            listing = self._page_text(self._get(self.tools_url))
+            match = re.search(r'VMware-tools-windows-([\d.]+)-(\d+)\.iso (\d{4}-\d{2}-\d{2})', listing)
+            if not match:
+                logger.error("No VMware Tools ISO found in the download folder")
                 return None
-                
-        except requests.RequestException as e:
-            logger.error(f"Error fetching VMware Tools version: {e}")
-            return None
-        except Exception as e:
-            logger.error(f"Unexpected error: {e}")
-            return None
-    
-    def scrape_esxi_version_info(self) -> Optional[Dict]:
-        """
-        Scrape the latest ESXi versions from the Broadcom knowledge base.
-        
-        Returns:
-            Dict containing ESXi version information or None if failed
-        """
-        try:
-            logger.info(f"Fetching ESXi version information from: {self.esxi_url}")
-            
-            # Make HTTP request
-            headers = {
-                'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36'
+            version, build, date = match.groups()
+
+            # Columns: internal version, ESX version, [ESX build], Tools version, Tools build
+            mapping = self._get(self.tools_versions_url)
+            internal = re.search(rf'^(\d+)\s+esx/.*\s{re.escape(version)}\s+{build}\s*$', mapping, re.MULTILINE)
+            if not internal:
+                logger.warning(f"No internal version listed for VMware Tools {version}")
+
+            return {
+                # Four parts, as Broadcom writes it in its build list
+                "Version": version + ".0" * (3 - version.count(".")),
+                "ReleaseDate": datetime.strptime(date, "%Y-%m-%d").strftime("%m/%d/%Y"),
+                "BuildNumber": build,
+                "ToolInternalVersion": internal.group(1) if internal else "",
+                "LastUpdated": self.get_timestamp(),
+                "SourceUrl": self.tools_url
             }
-            response = requests.get(self.esxi_url, headers=headers, timeout=30)
-            response.raise_for_status()
-            
-            logger.info("Successfully retrieved ESXi webpage content")
-            
-            # Save debug content
-            with open("debug-esxi-content.html", "w", encoding="utf-8") as f:
-                f.write(response.text)
-            logger.info("Saved ESXi debug content to debug-esxi-content.html")
-            
-            # Parse the HTML content
-            content = response.text
-            
-            # Extract version information using multiple patterns
-            version_info = self._extract_esxi_version_data(content)
-            
-            if version_info:
-                version_info.update({
-                    "LastUpdated": self.get_timestamp(),
-                    "SourceUrl": self.esxi_url
-                })
-                return version_info
-            else:
-                logger.warning("Could not parse ESXi version information from the webpage")
-                return None
-                
-        except requests.RequestException as e:
-            logger.error(f"Error fetching ESXi version: {e}")
-            return None
         except Exception as e:
-            logger.error(f"Unexpected error: {e}")
-            return None
-    
-    def scrape_vcenter_version_info(self) -> Optional[Dict]:
-        """
-        Scrape the latest vCenter versions from the Broadcom knowledge base.
-        
-        Returns:
-            Dict containing vCenter version information or None if failed
-        """
-        try:
-            logger.info(f"Fetching vCenter version information from: {self.vcenter_url}")
-            
-            # Make HTTP request
-            headers = {
-                'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36'
-            }
-            response = requests.get(self.vcenter_url, headers=headers, timeout=30)
-            response.raise_for_status()
-            
-            logger.info("Successfully retrieved vCenter webpage content")
-            
-            # Save debug content
-            with open("debug-vcenter-content.html", "w", encoding="utf-8") as f:
-                f.write(response.text)
-            logger.info("Saved vCenter debug content to debug-vcenter-content.html")
-            
-            # Parse the HTML content
-            content = response.text
-            
-            # Extract version information using multiple patterns
-            version_info = self._extract_vcenter_version_data(content)
-            
-            if version_info:
-                version_info.update({
-                    "LastUpdated": self.get_timestamp(),
-                    "SourceUrl": self.vcenter_url
-                })
-                return version_info
-            else:
-                logger.warning("Could not parse vCenter version information from the webpage")
-                return None
-                
-        except requests.RequestException as e:
-            logger.error(f"Error fetching vCenter version: {e}")
-            return None
-        except Exception as e:
-            logger.error(f"Unexpected error: {e}")
-            return None
-    
-    def _split_sections(self, content: str) -> Dict[str, str]:
-        """
-        Split the Broadcom KB article into sections keyed by their <h3> heading text.
-        The article uses <h3 id="..."><u>Heading Text</u>...</h3> for each version
-        section, followed by the table for that version.
-
-        Returns:
-            Dict mapping heading text (e.g. "vCenter 9.0") to the HTML between that
-            heading and the next one.
-        """
-        headings = list(re.finditer(r'<h3[^>]*>(.*?)</h3>', content, re.DOTALL | re.IGNORECASE))
-        sections: Dict[str, str] = {}
-        for i, heading in enumerate(headings):
-            # Headings may include a trailing "back to top" link (e.g. "🔝") after the title text.
-            title = re.sub(r'<[^>]+>', '', heading.group(1)).replace('\U0001f51d', '').strip()
-            start = heading.end()
-            end = headings[i + 1].start() if i + 1 < len(headings) else len(content)
-            sections[title] = content[start:end]
-        return sections
-
-    def _first_data_row_cells(self, section_html: str) -> Optional[List[str]]:
-        """
-        Extract the text of each <td> in the first <tr> of the first <tbody> found
-        in section_html. If a cell's text is wrapped in an <a> link, the link text
-        is used (this is how build numbers/release notes links are formatted).
-
-        Returns:
-            List of cell text values, or None if no row could be found.
-        """
-        tbody_match = re.search(r'<tbody[^>]*>(.*?)</tbody>', section_html, re.DOTALL | re.IGNORECASE)
-        body = tbody_match.group(1) if tbody_match else section_html
-
-        row_match = re.search(r'<tr[^>]*>(.*?)</tr>', body, re.DOTALL | re.IGNORECASE)
-        if not row_match:
+            logger.error(f"Error checking VMware Tools: {e}")
             return None
 
-        cells = []
-        for td_match in re.finditer(r'<td[^>]*>(.*?)</td>', row_match.group(1), re.DOTALL | re.IGNORECASE):
-            cell_html = td_match.group(1)
-            link_match = re.search(r'<a[^>]*>(.*?)</a>', cell_html, re.DOTALL | re.IGNORECASE)
-            text = link_match.group(1) if link_match else cell_html
-            text = re.sub(r'<[^>]+>', '', text).strip()
-            cells.append(text)
-
-        return cells if cells else None
-
-    def _extract_tools_version_data(self, content: str) -> Optional[Dict]:
+    def _read_release_notes(self, product: str, line: str, latest: Dict) -> Dict:
         """
-        Extract VMware Tools version data from HTML content.
-
-        The first table on the page lists the latest versions, with the first
-        data row being: Version | Release Date | Build Number | Internal Tools Version.
+        Read one ESX or vCenter release from Broadcom's release notes.
 
         Args:
-            content: HTML content to parse
+            product: "ESX" or "vCenter"
+            line: release line, e.g. "8.0"
+            latest: the "latest" object from endoflife.date (name and link)
 
-        Returns:
-            Dict with version information or None if parsing fails
+        Raises ValueError if the page does not confirm the release.
         """
-        try:
-            table_match = re.search(r'<table[^>]*>.*?</table>', content, re.DOTALL | re.IGNORECASE)
-            if not table_match:
-                logger.warning("Could not find VMware Tools version table")
-                return None
+        # endoflife.date writes both "8.0 Update 3m" and "8.0 U3m"
+        release = re.sub(r'\s+U(?:pdate\s*)?(?=\d)', ' Update ', latest.get("name") or "").strip()
+        link = latest.get("link") or ""
+        url = urlparse(link)
+        if url.scheme != "https" or url.hostname != TECHDOCS_HOST:
+            raise ValueError("no release notes link")
 
-            cells = self._first_data_row_cells(table_match.group(0))
-            if not cells or len(cells) < 4:
-                logger.warning("Could not parse VMware Tools version information from the webpage")
-                return None
+        text = self._page_text(self._get(link))
+        product_pattern = r'ESXi?' if product == "ESX" else r'vCenter(?: Server)?'
+        # e.g. "VMware vCenter 8.0 Update 3m | 19 NOV 2026 | ISO Build 25934264"
+        match = re.search(rf'VMware {product_pattern} {re.escape(release)} \| '
+                          r'(\d{1,2}) ([A-Za-z]{3})[A-Za-z]* (\d{4}) \| (?:ISO )?Build:? ?(\d{7,9})\b', text)
+        if not match:
+            raise ValueError(f"the release notes do not confirm {release}")
+        day, month, year, build = match.groups()
+        date = datetime.strptime(f"{day} {month.title()} {year}", "%d %b %Y")
 
-            version = re.sub(r'(?i)^VMware Tools\s*', '', cells[0]).strip()
-            release_date = cells[1].strip()
-            build_number = cells[2].strip()
-            tool_internal_version = cells[3].strip()
-
-            logger.info(f"Found VMware Tools version: {version}")
-            logger.info(f"Found VMware Tools release date: {release_date}")
-            logger.info(f"Found VMware Tools build number: {build_number}")
-            logger.info(f"Found VMware Tools internal version: {tool_internal_version}")
-
-            if version:
-                return {
-                    "Version": version,
-                    "ReleaseDate": release_date,
-                    "BuildNumber": build_number,
-                    "ToolInternalVersion": tool_internal_version
-                }
-
-            return None
-
-        except Exception as e:
-            logger.error(f"Error parsing VMware Tools version data: {e}")
-            return None
-    
-    def _extract_esxi_version_data(self, content: str) -> Optional[Dict]:
-        """
-        Extract ESXi version data from HTML content.
-
-        Each version section is a <h3> heading followed by a table whose first
-        data row is: Version | Release Name | Release Date | Build Number | Available as.
-
-        Args:
-            content: HTML content to parse
-
-        Returns:
-            Dict with ESXi version information or None if parsing fails
-        """
-        try:
-            logger.info("Starting ESXi version data extraction")
-            sections = self._split_sections(content)
-            esxi_versions = {}
-
-            # Heading text -> dict key. All of these sections share the same
-            # 5-column table layout.
-            targets = {
-                "ESX 9.1": "ESX_9_1",
-                "ESX 9.0": "ESX_9_0",
-                "ESXi 8.0": "ESXi_8_0",
-                "ESXi 7.0": "ESXi_7_0",
+        if product == "ESX":
+            name = f"{'ESX' if int(line.split('.')[0]) >= 9 else 'ESXi'} {release}"
+            return {
+                "Version": name,
+                "ReleaseName": name,
+                "ReleaseDate": date.strftime("%Y/%m/%d"),
+                "BuildNumber": build,
+                "AvailableAs": "",  # not in the release notes; kept so the JSON layout is unchanged
+                "SourceUrl": link
             }
 
-            for heading, version_key in targets.items():
-                section_content = sections.get(heading)
-                if not section_content:
-                    logger.warning(f"Could not find section for {version_key}")
-                    continue
+        info = {"Version": release}
+        if "Update" in release:
+            # The full version is only in the file name: ...Appliance-8.0.3.01200-25934264-patch-FP.iso
+            full = re.search(rf'VMware-vCenter-Server-Appliance-([\d.]+)[-.]{build}-', text)
+            if full:
+                info["Version"] = full.group(1)
+            info["ReleaseName"] = f"vCenter Server {release}"
+        info.update({"ReleaseDate": date.strftime("%Y-%m-%d"), "BuildNumber": build, "SourceUrl": link})
+        return info
 
-                cells = self._first_data_row_cells(section_content)
-                if not cells or len(cells) < 5:
-                    logger.warning(f"Could not extract row data for {version_key}")
-                    continue
-
-                version, release_name, release_date, build_number, available_as = cells[:5]
-
-                esxi_versions[version_key] = {
-                    "Version": version,
-                    "ReleaseName": release_name,
-                    "ReleaseDate": release_date,
-                    "BuildNumber": build_number,
-                    "AvailableAs": available_as
-                }
-
-                logger.info(f"Found {version_key} version: {version}")
-                logger.info(f"Found {version_key} release name: {release_name}")
-                logger.info(f"Found {version_key} release date: {release_date}")
-                logger.info(f"Found {version_key} build number: {build_number}")
-                logger.info(f"Found {version_key} availability: {available_as}")
-
-            return esxi_versions if esxi_versions else None
-
-        except Exception as e:
-            logger.error(f"Error parsing ESXi version data: {e}")
-            return None
-    
-    def _extract_vcenter_version_data(self, content: str) -> Optional[Dict]:
+    def _scrape_product(self, product: str, api_url: str, keys: Dict[str, str], previous: Dict) -> Optional[Dict]:
         """
-        Extract vCenter version data from HTML content.
-
-        vCenter 9.x sections have a 3-column table (Version | Release Date | Build).
-        vCenter Server 8.0/7.0 sections have a 5-column table
-        (Release name | Version | Release Date | Build/Release Notes | MOB/vpxd.log).
-
-        Args:
-            content: HTML content to parse
-
-        Returns:
-            Dict with vCenter version information or None if parsing fails
+        Find the latest release of each line on endoflife.date and confirm it in
+        Broadcom's release notes. Returns None if nothing could be checked.
         """
         try:
-            sections = self._split_sections(content)
-            vcenter_versions = {}
+            logger.info(f"Checking {product}")
+            releases = {r["name"]: r for r in json.loads(self._get(api_url))["result"]["releases"]}
+        except Exception as e:
+            logger.error(f"Error reading {api_url}: {e}")
+            releases = {}
 
-            # Heading text -> (dict key, whether the table has a Release name column first)
-            targets = [
-                ("vCenter 9.1", "vCenter_9_1", False),
-                ("vCenter 9.0", "vCenter_9_0", False),
-                ("vCenter Server 8.0", "vCenter_8_0", True),
-                ("vCenter Server 7.0", "vCenter_7_0", True),
-            ]
+        newest = max(tuple(map(int, line.split("."))) for line in keys)
+        for line in releases:
+            if re.fullmatch(r'\d+\.\d+', line) and tuple(map(int, line.split("."))) > newest:
+                self._warn(f"{product} {line} exists but is not on the dashboard yet")
 
-            for heading, version_key, has_release_name in targets:
-                section_content = sections.get(heading)
-                if not section_content:
-                    logger.warning(f"Could not find section for {version_key}")
-                    continue
-
-                cells = self._first_data_row_cells(section_content)
-                if not cells:
-                    logger.warning(f"Could not extract row data for {version_key}")
-                    continue
-
-                if has_release_name:
-                    if len(cells) < 4:
-                        logger.warning(f"Could not extract row data for {version_key}")
-                        continue
-                    release_name, version, release_date, build_number = cells[:4]
-                    vcenter_data = {
-                        "Version": version,
-                        "ReleaseName": release_name,
-                        "ReleaseDate": release_date,
-                        "BuildNumber": build_number
-                    }
-                    logger.info(f"Found {version_key} release name: {release_name}")
+        result, checked = {}, 0
+        for line, key in keys.items():
+            old = previous.get(key) or {}
+            try:
+                latest = (releases.get(line) or {}).get("latest") or {}
+                if latest.get("link") and old.get("SourceUrl") == latest["link"] and self._is_valid(old):
+                    # Same release as last time, so the release notes need not be read again
+                    info = {k: v for k, v in old.items() if k != "Stale"}
                 else:
-                    if len(cells) < 3:
-                        logger.warning(f"Could not extract row data for {version_key}")
-                        continue
-                    version, release_date, build_number = cells[:3]
-                    vcenter_data = {
-                        "Version": version,
-                        "ReleaseDate": release_date,
-                        "BuildNumber": build_number
-                    }
+                    info = self._read_release_notes(product, line, latest)
+                checked += 1
+                logger.info(f"{key}: {info['Version']}, build {info['BuildNumber']}, {info['ReleaseDate']}")
+            except Exception as e:
+                logger.error(f"{key}: {e}")
+                info = self._keep_previous(old, f"{product} {line}")
+            result[key] = info
 
-                vcenter_versions[version_key] = vcenter_data
-
-                logger.info(f"Found {version_key} version: {version}")
-                logger.info(f"Found {version_key} release date: {release_date}")
-                logger.info(f"Found {version_key} build number: {build_number}")
-
-            return vcenter_versions if vcenter_versions else None
-
-        except Exception as e:
-            logger.error(f"Error parsing vCenter version data: {e}")
+        if not checked:
             return None
-    
+        result["LastUpdated"] = self.get_timestamp()
+        result["SourceUrl"] = api_url
+        return result
+
+    def scrape_esxi_version_info(self, previous: Dict) -> Optional[Dict]:
+        """Get the latest release of each ESX line."""
+        return self._scrape_product("ESX", self.esxi_url, {
+            "9.1": "ESX_9_1", "9.0": "ESX_9_0", "8.0": "ESXi_8_0", "7.0": "ESXi_7_0"}, previous)
+
+    def scrape_vcenter_version_info(self, previous: Dict) -> Optional[Dict]:
+        """Get the latest release of each vCenter line."""
+        return self._scrape_product("vCenter", self.vcenter_url, {
+            "9.1": "vCenter_9_1", "9.0": "vCenter_9_0", "8.0": "vCenter_8_0", "7.0": "vCenter_7_0"}, previous)
+
     def update_json_file(self, tools_info: Dict, esxi_info: Dict, vcenter_info: Dict) -> bool:
         """
         Update the JSON file with new version information.
@@ -460,7 +287,7 @@ class VMwareVersionScraper:
         esc = html_lib.escape
         if not info or not info.get('Version'):
             return (f'<div class="cell" role="cell"><span class="cell-product">{esc(product_label)}</span>'
-                    '<p class="missing">Not found in the Broadcom KB on the last run.</p></div>')
+                    '<p class="missing">No version information available yet.</p></div>')
 
         def strip(text: str) -> str:
             for p in prefixes:
@@ -491,6 +318,8 @@ class VMwareVersionScraper:
         parts.append(f'<p class="date"><time datetime="{iso}">'
                      f'{esc(self._pretty_date(iso, info.get("ReleaseDate", "")))}</time>'
                      '<span class="age"></span></p>')
+        if info.get('Stale'):
+            parts.append('<p class="stale">May be outdated: the last check failed.</p>')
         parts.append('</div>')
         return "".join(parts)
 
@@ -543,10 +372,11 @@ class VMwareVersionScraper:
         <div><dt>Internal version</dt><dd>{esc(tools.get('ToolInternalVersion', ''))}</dd></div>
         <div><dt>Released</dt><dd><span><time datetime="{tools_iso}">{esc(self._pretty_date(tools_iso, tools.get('ReleaseDate', '')))}</time><span class="age"></span></span></dd></div>
       </dl>
+      {'<p class="stale">May be outdated: the last check failed.</p>' if tools.get('Stale') else ''}
       <a class="download" href="https://packages-prod.broadcom.com/tools/releases/latest/windows/" target="_blank" rel="noopener">Download for Windows</a>
     </div>"""
             else:
-                tools_html = '<div class="tools-body"><p class="missing">Not found in the Broadcom KB on the last run.</p></div>'
+                tools_html = '<div class="tools-body"><p class="missing">No version information available yet.</p></div>'
 
             year = datetime.now().year
             html_content = f"""<!DOCTYPE html>
@@ -555,7 +385,7 @@ class VMwareVersionScraper:
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>VMware Versions</title>
-<meta name="description" content="Latest ESX, vCenter Server and VMware Tools builds, read from the Broadcom knowledge base.">
+<meta name="description" content="Latest ESX, vCenter Server and VMware Tools builds, read from Broadcom's public release notes.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;600;700&family=Barlow:wght@400;500;600&display=swap" rel="stylesheet">
@@ -566,7 +396,7 @@ class VMwareVersionScraper:
   <header class="masthead">
     <div>
       <h1>VMware versions</h1>
-      <p class="lede">The latest ESX, vCenter Server and VMware Tools builds for each release line, read from the Broadcom knowledge base.</p>
+      <p class="lede">The latest ESX, vCenter Server and VMware Tools builds for each release line, read from Broadcom&rsquo;s public release notes.</p>
     </div>
     <p class="checked">Last checked<br><time datetime="{esc(last_updated.replace(' ', 'T'))}">{esc(last_updated)}</time></p>
   </header>
@@ -588,9 +418,10 @@ class VMwareVersionScraper:
   <p class="legend"><span class="dot" aria-hidden="true"></span>Released in the last 30 days</p>
 
   <footer class="footer">
-    <p>Sources: <a href="{esc(self.tools_url)}" target="_blank" rel="noopener">VMware Tools builds</a>,
-      <a href="{esc(self.esxi_url)}" target="_blank" rel="noopener">ESX builds</a> and
-      <a href="{esc(self.vcenter_url)}" target="_blank" rel="noopener">vCenter Server builds</a> on knowledge.broadcom.com.</p>
+    <p>Sources: Broadcom&rsquo;s <a href="https://techdocs.broadcom.com/" target="_blank" rel="noopener">release notes</a> and
+      <a href="{esc(self.tools_url)}" target="_blank" rel="noopener">VMware Tools downloads</a>. Latest
+      <a href="https://endoflife.date/esxi" target="_blank" rel="noopener">ESX</a> and
+      <a href="https://endoflife.date/vcenter" target="_blank" rel="noopener">vCenter Server</a> releases from endoflife.date.</p>
     <p>&copy; {year} <a href="https://www.ivobeerens.nl" target="_blank" rel="noopener">www.ivobeerens.nl</a></p>
   </footer>
 </main>
@@ -691,6 +522,7 @@ a:focus-visible, button:focus-visible { outline: 2px solid var(--link); outline-
   background: var(--new); border-radius: 0 2px 2px 0;
 }
 .is-new .age { color: var(--ink); font-weight: 600; }
+.stale { margin-top: 8px; font-size: 0.9375rem; font-weight: 600; }
 .missing { color: var(--muted); font-style: italic; }
 
 /* VMware Tools strip */
@@ -798,37 +630,20 @@ a:focus-visible, button:focus-visible { outline: 2px solid var(--link); outline-
         logger.info("=== VMware Versions Scraper ===")
         logger.info(f"Starting version check at {self.get_timestamp()}")
         
-        # Get the latest VMware Tools version information
+        previous = self._load_previous()
         tools_info = self.scrape_tools_version_info()
-        
-        # Get the latest ESXi version information
-        esxi_info = self.scrape_esxi_version_info()
-        
-        # Get the latest vCenter version information
-        vcenter_info = self.scrape_vcenter_version_info()
-        
-        if tools_info:
-            logger.info(f"Latest VMware Tools Version: {tools_info['Version']}")
-            logger.info(f"Release Date: {tools_info['ReleaseDate']}")
-            logger.info(f"Build Number: {tools_info['BuildNumber']}")
-            logger.info(f"Tool Internal Version: {tools_info['ToolInternalVersion']}")
-        
-        if esxi_info:
-            for version_key, version_data in esxi_info.items():
-                if isinstance(version_data, dict) and "Version" in version_data:
-                    logger.info(f"Latest {version_key}: {version_data['Version']}")
-                    logger.info(f"Release Date: {version_data['ReleaseDate']}")
-                    logger.info(f"Build Number: {version_data['BuildNumber']}")
-                    logger.info(f"Available As: {version_data['AvailableAs']}")
-        
-        if vcenter_info:
-            for version_key, version_data in vcenter_info.items():
-                if isinstance(version_data, dict) and "Version" in version_data:
-                    logger.info(f"Latest {version_key}: {version_data['Version']}")
-                    logger.info(f"Release Date: {version_data['ReleaseDate']}")
-                    logger.info(f"Build Number: {version_data['BuildNumber']}")
-        
+        esxi_info = self.scrape_esxi_version_info(previous.get("ESXi") or {})
+        vcenter_info = self.scrape_vcenter_version_info(previous.get("vCenter") or {})
+
         if tools_info or esxi_info or vcenter_info:
+            # A product that failed completely keeps its previous versions
+            if not tools_info:
+                tools_info = self._keep_previous(previous.get("VMwareTools") or {}, "VMware Tools")
+            if not esxi_info:
+                esxi_info = self._mark_stale(previous.get("ESXi") or {})
+            if not vcenter_info:
+                vcenter_info = self._mark_stale(previous.get("vCenter") or {})
+
             # Update JSON file
             if self.update_json_file(tools_info or {}, esxi_info or {}, vcenter_info or {}):
                 logger.info("✓ JSON file updated successfully")
