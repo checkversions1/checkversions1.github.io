@@ -1,11 +1,11 @@
 {
-  "LastUpdated": "2026-12-08 18:18:55",
+  "LastUpdated": "2026-12-09 03:46:08",
   "VMwareTools": {
     "Version": "13.1.10.0",
     "ReleaseDate": "11/24/2026",
     "BuildNumber": "25901045",
     "ToolInternalVersion": "13354",
-    "LastUpdated": "2026-12-08 18:18:55",
+    "LastUpdated": "2026-12-09 03:46:08",
     "SourceUrl": "https://packages-prod.broadcom.com/tools/releases/latest/windows/"
   },
   "ESXi": {
@@ -41,7 +41,7 @@
       "AvailableAs": "",
       "SourceUrl": "https://techdocs.broadcom.com/us/en/vmware-cis/vsphere/vsphere/7-0/release-notes/esxi-update-and-patch-release-notes/vsphere-esxi-70u3w-release-notes.html"
     },
-    "LastUpdated": "2026-12-08 18:18:55",
+    "LastUpdated": "2026-12-09 03:46:08",
     "SourceUrl": "https://endoflife.date/api/v1/products/esxi/"
   },
   "vCenter": {
@@ -71,7 +71,7 @@
       "BuildNumber": "24927011",
       "SourceUrl": "https://techdocs.broadcom.com/us/en/vmware-cis/vsphere/vsphere/7-0/release-notes/vcenter-server-update-and-patch-release-notes/vsphere-vcenter-server-70u3w-release-notes.html"
     },
-    "LastUpdated": "2026-12-08 18:18:55",
+    "LastUpdated": "2026-12-09 03:46:08",
     "SourceUrl": "https://endoflife.date/api/v1/products/vcenter/"
   }
 }
