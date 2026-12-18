@@ -1,21 +1,21 @@
 {
-  "LastUpdated": "2026-12-17 22:06:20",
+  "LastUpdated": "2026-12-18 05:24:27",
   "VMwareTools": {
     "Version": "13.1.10.0",
     "ReleaseDate": "11/24/2026",
     "BuildNumber": "25901045",
     "ToolInternalVersion": "13354",
-    "LastUpdated": "2026-12-17 22:06:20",
+    "LastUpdated": "2026-12-18 05:24:07",
     "SourceUrl": "https://packages-prod.broadcom.com/tools/releases/latest/windows/"
   },
   "ESXi": {
     "ESX_9_1": {
-      "Version": "ESX 9.1.2.0",
-      "ReleaseName": "ESX 9.1.2.0",
-      "ReleaseDate": "2026/11/24",
-      "BuildNumber": "25946735",
+      "Version": "ESX 9.1.2.0100",
+      "ReleaseName": "ESX 9.1.2.0100",
+      "ReleaseDate": "2026/12/17",
+      "BuildNumber": "26015476",
       "AvailableAs": "",
-      "SourceUrl": "https://techdocs.broadcom.com/us/en/vmware-cis/vcf/vcf-9-0-and-later/9-1/release-notes/vmware-cloud-foundation-9-1-2-0-release-notes/esx-9-1-2-0-release-notes.html"
+      "SourceUrl": "https://techdocs.broadcom.com/us/en/vmware-cis/vcf/vcf-9-0-and-later/9-1/release-notes/patch-releases-9-1-2-x/esx-9-1-2-x-release-notes.html"
     },
     "ESX_9_0": {
       "Version": "ESX 9.0.2.0200",
@@ -41,7 +41,7 @@
       "AvailableAs": "",
       "SourceUrl": "https://techdocs.broadcom.com/us/en/vmware-cis/vsphere/vsphere/7-0/release-notes/esxi-update-and-patch-release-notes/vsphere-esxi-70u3w-release-notes.html"
     },
-    "LastUpdated": "2026-12-17 22:06:20",
+    "LastUpdated": "2026-12-18 05:24:07",
     "SourceUrl": "https://endoflife.date/api/v1/products/esxi/"
   },
   "vCenter": {
@@ -49,7 +49,8 @@
       "Version": "9.1.2.0",
       "ReleaseDate": "2026-11-24",
       "BuildNumber": "25946533",
-      "SourceUrl": "https://techdocs.broadcom.com/us/en/vmware-cis/vcf/vcf-9-0-and-later/9-1/release-notes/vmware-cloud-foundation-9-1-2-0-release-notes/vcenter-9-1-2-0-release-notes.html"
+      "SourceUrl": "https://techdocs.broadcom.com/us/en/vmware-cis/vcf/vcf-9-0-and-later/9-1/release-notes/vmware-cloud-foundation-9-1-2-0-release-notes/vcenter-9-1-2-0-release-notes.html",
+      "Stale": true
     },
     "vCenter_9_0": {
       "Version": "9.0.2.0300",
@@ -58,11 +59,11 @@
       "SourceUrl": "https://techdocs.broadcom.com/us/en/vmware-cis/vcf/vcf-9-0-and-later/9-0/release-notes/patch-releases-9-0-0-x/vsphere/vcenter/vcenter-9-0-2-0300-release-notes.html"
     },
     "vCenter_8_0": {
-      "Version": "8.0.3.01200",
-      "ReleaseName": "vCenter Server 8.0 Update 3m",
-      "ReleaseDate": "2026-11-19",
-      "BuildNumber": "25934264",
-      "SourceUrl": "https://techdocs.broadcom.com/us/en/vmware-cis/vsphere/vsphere/8-0/release-notes/vcenter-server-update-and-patch-release-notes/vsphere-vcenter-server-80u3m-release-notes.html"
+      "Version": "8.0.3.01300",
+      "ReleaseName": "vCenter Server 8.0 Update 3n",
+      "ReleaseDate": "2026-12-17",
+      "BuildNumber": "26005925",
+      "SourceUrl": "https://techdocs.broadcom.com/us/en/vmware-cis/vsphere/vsphere/8-0/release-notes/vcenter-server-update-and-patch-release-notes/vsphere-vcenter-server-80u3n-release-notes.html"
     },
     "vCenter_7_0": {
       "Version": "7.0.3.02500",
@@ -71,7 +72,7 @@
       "BuildNumber": "24927011",
       "SourceUrl": "https://techdocs.broadcom.com/us/en/vmware-cis/vsphere/vsphere/7-0/release-notes/vcenter-server-update-and-patch-release-notes/vsphere-vcenter-server-70u3w-release-notes.html"
     },
-    "LastUpdated": "2026-12-17 22:06:20",
+    "LastUpdated": "2026-12-18 05:24:27",
     "SourceUrl": "https://endoflife.date/api/v1/products/vcenter/"
   }
 }
